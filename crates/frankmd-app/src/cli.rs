@@ -83,6 +83,15 @@ pub fn resolve_launch(
     }
 }
 
+/// Path of a `file://` URL as macOS hands it to `application:openURLs:`
+/// (Finder "Open With" sends the file there, not in `argv`).
+pub fn file_url_path(url: &str) -> Option<PathBuf> {
+    let path = url.strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    path.starts_with('/')
+        .then(|| PathBuf::from(crate::preview::links::percent_decode(path)))
+}
+
 /// Socket of the primary instance (`$XDG_RUNTIME_DIR/frankmdfast.sock`).
 pub fn socket_path(runtime_dir: Option<&Path>, state_dir: &Path) -> PathBuf {
     runtime_dir.map_or_else(
@@ -166,6 +175,20 @@ pub fn listen(_socket: &Path, _deliver: impl Fn(Launch) + Send + 'static) -> std
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_urls_become_paths() {
+        let path = |url| file_url_path(url);
+        assert_eq!(path("file:///u/a.md"), Some("/u/a.md".into()));
+        assert_eq!(path("file:///u/my%20note.md"), Some("/u/my note.md".into()));
+        assert_eq!(
+            path("file:///u/li%C3%A7%C3%A3o.md"),
+            Some("/u/lição.md".into())
+        );
+        assert_eq!(path("file://localhost/u/a.md"), Some("/u/a.md".into()));
+        assert_eq!(path("https://example.com/a.md"), None);
+        assert_eq!(path("file://host/u/a.md"), None);
+    }
 
     #[test]
     fn folder_argument_is_the_vault() {

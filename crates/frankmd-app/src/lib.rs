@@ -82,6 +82,7 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     let (tx, rx) = async_channel::unbounded::<cli::Launch>();
+    let url_tx = tx.clone();
     if let Err(err) = cli::listen(&socket, move |l| {
         let _ = tx.send_blocking(l);
     }) {
@@ -102,7 +103,31 @@ pub fn run() -> anyhow::Result<()> {
     let reopen = (ctx.clone(), launch.clone());
     let app = gpui_kit::application().with_assets(assets::FrankAssets);
     app.on_reopen(move |cx| reopen.0.open(reopen.1.clone(), cx));
+    // macOS "Open With" (Finder double-click) sends the file as an Apple
+    // Event, never in argv; queue it like a forwarded second instance.
+    let (url_notes, url_home) = (notes_path, ctx.home.clone());
+    app.on_open_urls(move |urls| {
+        for path in urls.iter().filter_map(|url| cli::file_url_path(url)) {
+            let _ = url_tx.send_blocking(cli::resolve_launch(
+                Some(&path),
+                &cwd,
+                url_notes.as_deref(),
+                url_home.as_deref(),
+            ));
+        }
+    });
+    let default_launch = cli.path.is_none();
     app.run(move |cx| {
+        // A Finder launch delivers its file before the app finishes
+        // launching: open that instead of the default vault, not next to it.
+        let launch = match rx.try_recv() {
+            Ok(first) if default_launch => first,
+            Ok(first) => {
+                ctx.open(first, cx);
+                launch
+            }
+            Err(_) => launch,
+        };
         gpui_kit::init(cx);
         cx.set_global(bridge::theme::SystemFonts {
             ui: ui_font.map(Into::into),
